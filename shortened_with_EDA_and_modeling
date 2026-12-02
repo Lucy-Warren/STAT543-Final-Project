@@ -1,0 +1,1286 @@
+---
+title: "Final Project"
+author: "Melia Warner"
+date: "2026-12-18"
+output:
+  word_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+# Introduction
+
+
+# Data Construction and Exploration
+
+## Data Collection
+
+We obtained data from the 2005–2006 NHANES cycle using the `nhanesA` package. This cycle contained six modules relevant to examining associations between self-rated general health and demographic characteristics, physical activity, body measurements, and medical history. Race and Hispanic origin were represented using RIDRETH1, the variable available for this cycle.
+
+```{r, include=FALSE}
+library(nhanesA)
+library(dplyr)
+library(purrr)
+library(readr)
+library(ggplot2)
+```
+
+```{r, include=FALSE}
+demo_raw <- nhanes("DEMO_D")  # Demographics
+huq_raw <- nhanes("HUQ_D")    # Health status/access to care
+bmx_raw <- nhanes("BMX_D")    # Body measurements
+paq_raw <- nhanes("PAQ_D")    # Physical activity
+diq_raw <- nhanes("DIQ_D")    # Diabetes
+mcq_raw <- nhanes("MCQ_D")    # Medical conditions
+```
+
+## Variable Selection
+
+We selected potential predictors from each module based on their 
+relevance to self-rated general health. The respondent identification 
+number (SEQN) was retained in each dataset to allow the modules to 
+be merged.
+
+```{r demographics, include=FALSE}
+# Select demographic and socioeconomic predictors
+demo <- demo_raw %>%
+  select(
+    RIAGENDR,  # Gender
+    RIDAGEYR,  # Age in years
+    RIDRETH1,  # Race/Hispanic origin
+    DMDEDUC2,  # Education level
+    DMDMARTL,  # Marital status
+    INDFMPIR,  # Family income-to-poverty ratio
+    INDHHINC,  # Total household income
+    SEQN
+  )
+```
+
+```{r body-measurements, include=FALSE}
+# Select waist circumference as a measure of body composition
+bmx <- bmx_raw %>%
+  select(
+    BMXWAIST,  # Waist circumference (cm)
+    SEQN
+  )
+```
+
+```{r health-status, include=FALSE}
+# Select the response variable
+huq <- huq_raw %>%
+  select(
+    HUQ010,  # Self-rated general health
+    SEQN
+  )
+```
+
+```{r physical-activity, include=FALSE}
+# Select physical activity predictors
+paq <- paq_raw %>%
+  select(
+    PAD320,  # Moderate physical activity
+    PAD440,  # Muscle-strengthening activity
+    PAQ180,  # Usual daily activity level
+    SEQN
+  )
+```
+
+```{r diabetes, include=FALSE}
+# Select diabetes diagnosis status
+diq <- diq_raw %>%
+  select(
+    DIQ010,  # Ever diagnosed with diabetes
+    SEQN
+  )
+```
+
+```{r medical-conditions, include=FALSE}
+# Select medical history and chronic condition predictors
+mcq <- mcq_raw %>%
+  select(
+    MCQ035,   # Current asthma
+    MCQ092,   # History of blood transfusion
+    MCQ160A,  # Arthritis
+    MCQ160B,  # Congestive heart failure
+    MCQ160C,  # Coronary heart disease
+    MCQ160D,  # Angina
+    MCQ160E,  # Heart attack
+    MCQ160F,  # Stroke
+    MCQ160G,  # Emphysema
+    MCQ160K,  # Chronic bronchitis
+    MCQ160L,  # Liver condition
+    MCQ160M,  # Thyroid problems
+    MCQ220,   # Cancer
+    SEQN
+  )
+```
+
+## Merging the Datasets
+
+The six datasets were merged using SEQN, a unique identification 
+number assigned to each NHANES participant. We used full joins to 
+retain participants even if they did not have responses in every 
+selected module.
+
+```{r, include=FALSE}
+# Combine the selected datasets into a list
+df_list <- list(
+  demo = demo, bmx = bmx, huq = huq,
+  paq = paq, diq = diq, mcq = mcq
+)
+
+# Examine module sample sizes before merging
+sapply(df_list, nrow)
+
+# Verify that participant IDs are unique within each module
+stopifnot(all(sapply(df_list, function(x) {
+  !anyDuplicated(x$SEQN)
+})))
+
+# Merge datasets by participant identification number
+full_df <- df_list %>%
+  reduce(full_join, by = "SEQN")
+
+dim(full_df)
+```
+
+The merged dataset contained 10,348 participants and 27 variables, 
+including the participant identification number.
+
+```{r, eval=FALSE, include=FALSE}
+# Optional: Export the merged, uncleaned dataset
+write_csv(full_df, "full_health_data_2005_2006.csv")
+```
+
+## Initial Data Exploration
+
+We examined the structure of the dataset and the proportion of 
+missing observations for each variable to identify potential 
+data-cleaning concerns.
+
+```{r, include=FALSE}
+str(full_df)
+```
+
+```{r, include=FALSE}
+# Calculate the percentage of missing observations
+round(colMeans(is.na(full_df)) * 100, 2)
+```
+
+Several variables had substantial missingness, particularly education 
+level and medical conditions. This was likely due in part to differences 
+in age eligibility across NHANES questionnaire modules.
+
+## Restricting the Study Population
+
+We restricted our analysis to adults aged 20 years and older because 
+several demographic and medical condition variables were only 
+collected for adults. This also allowed us to examine self-rated 
+health within a more consistent study population.
+
+```{r, include=FALSE}
+adult_df <- full_df %>%
+  filter(RIDAGEYR >= 20)
+
+dim(adult_df)
+
+# Reexamine missingness after restricting the sample
+round(colMeans(is.na(adult_df)) * 100, 2)
+```
+
+Restricting the dataset to adults reduced the sample size to 4,979 
+participants. Missingness decreased substantially for education, 
+physical activity, diabetes, and most medical conditions, indicating 
+that much of the original missingness was related to age eligibility.
+
+## Recoding Missing Responses
+
+The `nhanesA` package provided categorical variables with descriptive 
+factor levels. Responses of "Refused" and "Don't know" were recoded 
+as missing values because they did not provide meaningful information 
+about the corresponding variables.
+
+```{r, include=FALSE}
+# Examine response categories and frequencies
+lapply(adult_df, function(x) {
+  if (is.factor(x)) table(x, useNA = "ifany")
+})
+```
+
+```{r, include=FALSE}
+# Convert invalid categorical responses to NA
+clean_df <- adult_df %>%
+  mutate(across(where(is.factor), ~ {
+    x <- as.character(.x)
+    x[tolower(x) %in% c("refused", "don't know")] <- NA
+    factor(x)
+  }))
+```
+
+## Preparing the Response Variable
+
+Self-rated general health (HUQ010) consists of five naturally ordered 
+categories ranging from excellent to poor health. We converted the 
+response variable to an ordered factor to preserve this ordinal 
+structure for statistical modeling.
+
+```{r, include=FALSE}
+clean_df$HUQ010 <- factor(
+  clean_df$HUQ010,
+  levels = c("Excellent,", "Very good,", "Good,", "Fair, or", "Poor?"),
+  labels = c("Excellent", "Very good", "Good", "Fair", "Poor"),
+  ordered = TRUE
+)
+
+table(clean_df$HUQ010, useNA = "always")
+```
+
+Five participants responded that they did not know their general 
+health status. These participants were excluded because a valid 
+response variable is necessary for model development and validation.
+
+```{r, include=FALSE}
+clean_df <- clean_df %>%
+  filter(!is.na(HUQ010))
+
+dim(clean_df)
+```
+
+Following the exclusion of these participants, 4,974 observations 
+remained in the dataset.
+
+## Recoding Predictor Variables
+
+The original asthma variable (MCQ035) had substantial missingness due to questionnaire skip patterns. Therefore, it was replaced with MCQ010, which indicates whether a participant has ever been diagnosed with asthma, leaving only seven missing observations. Diabetes status was retained as a categorical predictor with three levels: no diabetes, diabetes, and borderline diabetes.
+
+For moderate and muscle-strengthening physical activity, participants who were unable to perform the activity were retained as a separate category because physical inability may have a different association with self-rated health than nonparticipation. The response categories for usual daily physical activity were also shortened to improve readability.
+
+Reference categories were established to facilitate interpretation of the regression coefficients. "No" was used for medical history, diabetes, and moderate and muscle-strengthening activity, while "Mostly sitting" was used for daily physical activity. The demographic reference categories were male, non-Hispanic White, college graduate or above, and married.
+
+```{r recode-asthma, include=FALSE}
+# Select history of asthma diagnosis
+asthma <- mcq_raw %>%
+  select(SEQN, MCQ010)
+
+# Replace the current asthma variable with asthma diagnosis history
+clean_df <- clean_df %>%
+  select(-MCQ035) %>%
+  left_join(asthma, by = "SEQN")
+
+# Set No as the reference and recode unknown responses as NA
+clean_df$MCQ010 <- factor(
+  clean_df$MCQ010,
+  levels = c("No", "Yes")
+)
+
+table(clean_df$MCQ010, useNA = "always")
+```
+
+```{r recode-diabetes, include=FALSE}
+clean_df$DIQ010 <- factor(
+  clean_df$DIQ010,
+  levels = c("No", "Yes", "Borderline")
+)
+
+table(clean_df$DIQ010, useNA = "always")
+```
+
+```{r recode-activity, include=FALSE}
+clean_df <- clean_df %>%
+  mutate(
+    PAD320 = factor(
+      PAD320,
+      levels = c("No", "Yes", "Unable to do activity")
+    ),
+    PAD440 = factor(
+      PAD440,
+      levels = c("No", "Yes", "Unable to do activity")
+    )
+  )
+```
+
+```{r relabel-daily-activity, include=FALSE}
+clean_df$PAQ180 <- factor(
+  clean_df$PAQ180,
+  levels = levels(adult_df$PAQ180)[1:4],
+  labels = c(
+    "Mostly sitting",
+    "Standing or walking",
+    "Light lifting or climbing",
+    "Heavy work"
+  )
+)
+```
+
+```{r medical-reference-levels, include=FALSE}
+clean_df <- clean_df %>%
+  mutate(across(starts_with("MCQ"),
+                ~ factor(.x, levels = c("No", "Yes"))))
+```
+
+```{r demographic-reference-levels, include=FALSE}
+clean_df <- clean_df %>%
+  mutate(
+    RIAGENDR = relevel(RIAGENDR, ref = "Male"),
+    RIDRETH1 = relevel(RIDRETH1, ref = "Non-Hispanic White"),
+    DMDEDUC2 = relevel(DMDEDUC2, ref = "College Graduate or above"),
+    DMDMARTL = relevel(DMDMARTL, ref = "Married")
+  )
+```
+
+## Remaining Missing Data
+
+After recoding the selected variables, we examined the remaining 
+missing observations and determined how many participants had 
+complete responses across all candidate variables.
+
+```{r remaining-missingness, include=FALSE}
+round(colMeans(is.na(clean_df)) * 100, 2)
+
+sum(complete.cases(clean_df))
+```
+
+Following data cleaning, 4,159 participants had complete responses 
+across all currently selected variables. Waist circumference and 
+the family income-to-poverty ratio accounted for substantial 
+portions of the remaining missingness.
+
+## Preparing the Analytic Dataset
+
+We retained the family income-to-poverty ratio (INDFMPIR) rather 
+than total household income (INDHHINC) because it accounts for 
+family size when measuring economic circumstances. Retaining both 
+variables could also introduce redundancy into the model.
+
+```{r, include=FALSE}
+analysis_df <- clean_df %>%
+  select(-INDHHINC)
+
+sum(complete.cases(analysis_df))
+```
+
+After removing household income, 4,170 participants had complete 
+responses across all remaining candidate predictors.
+
+## Training and Testing Datasets
+
+To evaluate the final model's predictive performance on observations 
+not used during model development, we randomly divided the dataset 
+into an 80% training dataset and a 20% testing dataset. We established 
+a random seed to ensure reproducibility.
+
+```{r, include=FALSE}
+set.seed(443)
+
+train_index <- sample(
+  seq_len(nrow(analysis_df)),
+  size = floor(0.80 * nrow(analysis_df))
+)
+
+train_df <- analysis_df[train_index, ]
+test_df <- analysis_df[-train_index, ]
+
+dim(train_df)
+dim(test_df)
+```
+
+The training dataset contained 3,979 participants, while the testing 
+dataset contained 995 participants. Incomplete predictor observations 
+were retained at this stage because the final predictors had not yet 
+been selected. The testing dataset was held out from exploratory 
+analysis, model development, and model selection.
+
+## Exploratory Data Analysis
+
+Exploratory data analysis was conducted using only the training 
+dataset to examine relationships between potential predictors 
+and self-rated general health. Cross-tabulations and conditional 
+percentages were used to compare the distribution of self-rated 
+health across predictor categories.
+
+### Diabetes and Self-Rated Health
+
+```{r diabetes-health-table, echo=FALSE}
+diabetes_table <- table(train_df$DIQ010, train_df$HUQ010)
+
+# knitr::kable(
+  # diabetes_table,
+ # caption = "Diabetes Status and Self-Rated Health: Counts"
+# )
+
+knitr::kable(
+  prop.table(diabetes_table, 1) * 100,
+  digits = 2,
+  caption = "Diabetes Status and Self-Rated Health: Row Percentages"
+)
+```
+
+```{r diabetes-health-plot, include=FALSE}
+ggplot(train_df %>% filter(!is.na(DIQ010)),
+       aes(x = DIQ010, fill = HUQ010)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Self-Rated Health by Diabetes Status",
+    x = "Diabetes Status",
+    y = "Percentage of Participants",
+    fill = "Health Status"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Participants with diabetes or borderline diabetes reported fair or poor health more frequently (49.6% and 37.3%, respectively) than participants without diabetes (18.2%). These findings support retaining diabetes status as a candidate predictor.
+
+### Arthritis and Self-Rated Health
+
+```{r arthritis-health-table, echo=FALSE}
+arthritis_table <- table(train_df$MCQ160A, train_df$HUQ010)
+
+# knitr::kable(
+  # arthritis_table,
+  # caption = "Arthritis Status and Self-Rated Health: Counts"
+# )
+
+knitr::kable(
+  prop.table(arthritis_table, 1) * 100,
+  digits = 2,
+  caption = "Arthritis Status and Self-Rated Health: Row Percentages"
+)
+```
+
+```{r arthritis-health-plot, include=FALSE}
+ggplot(train_df %>% filter(!is.na(MCQ160A)),
+       aes(x = MCQ160A, fill = HUQ010)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Self-Rated Health by Arthritis Status",
+    x = "Arthritis Diagnosis",
+    y = "Percentage of Participants",
+    fill = "Health Status"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Participants with arthritis were more likely to report fair or poor health (35.8%) than participants without arthritis (16.9%), supporting its inclusion as a candidate predictor.
+
+### Physical Activity and Self-Rated Health
+
+```{r activity-health-table, echo=FALSE}
+activity_table <- table(train_df$PAQ180, train_df$HUQ010)
+
+# knitr::kable(
+  # activity_table,
+  # caption = "Physical Activity and Self-Rated Health: Counts"
+# )
+
+knitr::kable(
+  prop.table(activity_table, 1) * 100,
+  digits = 2,
+  caption = "Physical Activity and Self-Rated Health: Row Percentages"
+)
+```
+
+```{r activity-health-plot, include=FALSE}
+ggplot(train_df %>% filter(!is.na(PAQ180)),
+       aes(x = PAQ180, fill = HUQ010)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_x_discrete(
+    labels = function(x) stringr::str_wrap(x, width = 18)
+  ) +
+  labs(
+    title = "Self-Rated Health by Daily Physical Activity",
+    x = "Daily Physical Activity Level",
+    y = "Percentage of Participants",
+    fill = "Health Status"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Participants who primarily sat throughout the day reported fair or poor health more frequently (32.0%) than those who performed light lifting or climbing (12.9%). These findings support retaining daily physical activity as a candidate predictor.
+
+### Relationships Between Predictors
+
+We also examined relationships among the selected categorical predictors to identify potential associations and redundancy before including them in our statistical model.
+
+```{r predictor-relationships, echo=FALSE}
+knitr::kable(
+  prop.table(
+    table(train_df$DIQ010, train_df$MCQ160A), 1
+  ) * 100,
+  digits = 2,
+  caption = "Diabetes Status and Arthritis: Row Percentages"
+)
+
+knitr::kable(
+  prop.table(
+    table(train_df$DIQ010, train_df$PAQ180), 1
+  ) * 100,
+  digits = 2,
+  caption = "Diabetes Status and Physical Activity: Row Percentages"
+)
+
+knitr::kable(
+  prop.table(
+    table(train_df$MCQ160A, train_df$PAQ180), 1
+  ) * 100,
+  digits = 2,
+  caption = "Arthritis and Physical Activity: Row Percentages"
+)
+```
+
+Associations were observed among diabetes status, arthritis, and daily physical activity. Approximately 48.35% of participants with diabetes reported having arthritis, compared to 21.86% of participants without diabetes. Additionally, participants with diabetes or arthritis were more likely to report sitting for most of the day than participants without these conditions. Although these relationships suggest some overlap among the predictors, each variable measures a different aspect of health. Therefore, all three predictors will be retained in the initial model and evaluated further during model selection.
+
+### Waist Circumference and Self-Rated Health
+
+```{r waist-summary, include=FALSE}
+waist_summary <- train_df %>%
+  group_by(HUQ010) %>%
+  summarise(
+    n = sum(!is.na(BMXWAIST)),
+    Mean = mean(BMXWAIST, na.rm = TRUE),
+    Median = median(BMXWAIST, na.rm = TRUE),
+    SD = sd(BMXWAIST, na.rm = TRUE)
+  )
+
+knitr::kable(
+  waist_summary, digits = 2,
+  caption = "Waist Circumference by Self-Rated Health"
+)
+```
+
+```{r waist-plot, echo=FALSE, fig.width=7, fig.height=2.8}
+ggplot(train_df, aes(x = HUQ010, y = BMXWAIST)) +
+  geom_boxplot(fill = "lightblue", na.rm = TRUE) +
+  stat_summary(
+    aes(color = "Mean"),
+    fun = mean,
+    geom = "point",
+    size = 3,
+    na.rm = TRUE
+  ) +
+  scale_color_manual(
+    values = c("Mean" = "darkorange")
+  ) +
+  labs(
+    title = "Waist Circumference by Self-Rated Health",
+    x = "Self-Rated Health",
+    y = "Waist Circumference (cm)",
+    color = "Statistic"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Waist circumference was selected because it provides information about abdominal body fat distribution. Mean waist circumference increased from 93.87 cm among participants reporting excellent health to 102.95 cm among those reporting poor health. Despite considerable overlap across health categories, these findings support retaining waist circumference as a candidate predictor.
+
+### Age and Self-Rated Health
+
+```{r age-summary, include=FALSE}
+age_summary <- train_df %>%
+  group_by(HUQ010) %>%
+  summarise(
+    n = sum(!is.na(RIDAGEYR)),
+    Mean = mean(RIDAGEYR, na.rm = TRUE),
+    Median = median(RIDAGEYR, na.rm = TRUE),
+    SD = sd(RIDAGEYR, na.rm = TRUE)
+  )
+
+knitr::kable(
+  age_summary, digits = 2,
+  caption = "Age by Self-Rated Health"
+)
+```
+
+```{r age-plot, include=FALSE}
+ggplot(train_df, aes(x = HUQ010, y = RIDAGEYR)) +
+  geom_boxplot(fill = "lightblue", na.rm = TRUE) +
+  stat_summary(
+    aes(color = "Mean"),
+    fun = mean,
+    geom = "point",
+    size = 3,
+    na.rm = TRUE
+  ) +
+  stat_summary(
+    aes(color = "Median"),
+    fun = median,
+    geom = "point",
+    size = 2,
+    na.rm = TRUE
+  ) +
+  scale_color_manual(
+    values = c("Mean" = "darkorange",
+               "Median" = "steelblue")
+  ) +
+  labs(
+    title = "Age by Self-Rated Health",
+    x = "Self-Rated Health",
+    y = "Age (Years)",
+    color = "Statistic"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Mean age increased from 42.74 years among participants reporting excellent health to 57.73 years among those reporting poor health. Age was retained as a candidate predictor because of its relationship with self-rated health, medical conditions, and physical activity.
+
+### Income and Self-Rated Health
+
+```{r income-summary, include=FALSE}
+income_summary <- train_df %>%
+  group_by(HUQ010) %>%
+  summarise(
+    n = sum(!is.na(INDFMPIR)),
+    Mean = mean(INDFMPIR, na.rm = TRUE),
+    Median = median(INDFMPIR, na.rm = TRUE),
+    SD = sd(INDFMPIR, na.rm = TRUE)
+  )
+
+knitr::kable(
+  income_summary, digits = 2,
+  caption = "Income-to-Poverty Ratio by Health Status"
+)
+```
+
+```{r income-plot, include=FALSE}
+ggplot(train_df, aes(x = HUQ010, y = INDFMPIR)) +
+  geom_boxplot(fill = "lightblue", na.rm = TRUE) +
+  stat_summary(
+    aes(color = "Mean"),
+    fun = mean,
+    geom = "point",
+    size = 3,
+    na.rm = TRUE
+  ) +
+  stat_summary(
+    aes(color = "Median"),
+    fun = median,
+    geom = "point",
+    size = 2,
+    na.rm = TRUE
+  ) +
+  scale_color_manual(
+    values = c("Mean" = "darkorange",
+               "Median" = "steelblue")
+  ) +
+  labs(
+    title = "Income-to-Poverty Ratio by Self-Rated Health",
+    x = "Self-Rated Health",
+    y = "Family Income-to-Poverty Ratio",
+    color = "Statistic"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+The mean family income-to-poverty ratio decreased from 3.23 among participants reporting excellent health to 1.81 among those reporting poor health. A ratio of 1 represents the poverty threshold. These findings support retaining income-to-poverty ratio as a candidate predictor.
+
+### Correlation Between Continuous Predictors
+
+Before constructing our statistical model, we examined correlations between age, waist circumference, and family income-to-poverty ratio to identify potential redundancy and concerns related to multicollinearity.
+
+```{r continuous-correlation, echo=FALSE}
+cor_matrix <- train_df %>%
+  select(RIDAGEYR, BMXWAIST, INDFMPIR) %>%
+  cor(use = "pairwise.complete.obs")
+
+colnames(cor_matrix) <- c(
+  "Age", "Waist Circumference", "Income"
+)
+
+rownames(cor_matrix) <- c(
+  "Age", "Waist Circumference", "Income"
+)
+
+knitr::kable(
+  cor_matrix, digits = 3,
+  caption = "Correlation Between Continuous Predictors"
+)
+```
+
+The correlation matrix indicates weak linear relationships between the three continuous predictors. The strongest correlation was between age and waist circumference at 0.151, while the correlations between age and income (0.005) and waist circumference and income (-0.021) were close to zero. These results suggest that the continuous predictors are not highly redundant, providing justification for retaining all three in the initial statistical model. However, additional assessment of multicollinearity may be necessary once the categorical predictors are included.
+
+### Missing Waist Circumference Measurements
+
+We examined the distribution of missing waist circumference measurements across the five health categories to determine whether missingness may be associated with self-rated health.
+
+```{r waist-missingness, include=FALSE}
+waist_missing <- train_df %>%
+  group_by(HUQ010) %>%
+  summarise(
+    Total = n(),
+    Missing = sum(is.na(BMXWAIST)),
+    Percent_Missing = mean(is.na(BMXWAIST)) * 100
+  )
+
+knitr::kable(
+  waist_missing, digits = 2,
+  caption = "Missing Waist Measurements by Health Status"
+)
+```
+
+```{r waist-missingness-plot, echo=FALSE, fig.width=7, fig.height=2.8}
+ggplot(waist_missing,
+       aes(x = HUQ010, y = Percent_Missing)) +
+  geom_col(fill = "steelblue", width = 0.65) +
+  geom_text(
+    aes(label = paste0(round(Percent_Missing, 1), "%")),
+    vjust = -0.5,
+    size = 3.5
+  ) +
+  geom_hline(
+    yintercept = mean(is.na(train_df$BMXWAIST)) * 100,
+    color = "darkorange",
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  scale_y_continuous(
+    labels = function(x) paste0(x, "%"),
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Missing Waist Measurements by Health Status",
+    subtitle = "Dashed line represents overall missingness",
+    x = "Self-Rated Health",
+    y = "Percentage Missing"
+  ) +
+  theme_minimal()
+```
+
+Of the 3,979 training observations, 378 (9.50%) had missing waist circumference measurements. Missingness ranged from 8.58% to 8.76% among participants reporting excellent, very good, or good health, increasing to 11.49% for fair health and 16.56% for poor health. This pattern suggests that missingness may not be completely random and that excluding incomplete observations could introduce bias.
+
+### Testing the Association Between Missingness and Health Status
+
+A chi-square test of independence was conducted to further investigate whether missing waist circumference measurements were associated with self-rated health.
+
+- Null hypothesis: Missing waist circumference measurements are independent of self-rated health.
+- Alternative hypothesis: Missing waist circumference measurements are associated with self-rated health.
+
+```{r waist-missingness-test, echo=FALSE}
+missing_table <- table(
+  train_df$HUQ010,
+  is.na(train_df$BMXWAIST)
+)
+
+missing_test <- chisq.test(missing_table)
+
+missing_test_results <- data.frame(
+  Chi_Square = unname(missing_test$statistic),
+  DF = unname(missing_test$parameter),
+  P_Value = missing_test$p.value
+)
+
+knitr::kable(
+  missing_test_results, digits = 4,
+  caption = "Chi-Square Test of Missing Waist Measurements"
+)
+```
+
+Based on the chi-square test, there is sufficient evidence at the 5% significance level to conclude that missing waist circumference measurements are associated with self-rated health. Although we cannot determine why these measurements are missing, we will take this relationship into consideration when deciding how to handle missing observations in our model.
+
+### Missingness Across All Predictors
+
+Before constructing the statistical model, we examined missingness across the remaining variables to determine whether including certain predictors could substantially reduce the number of observations available for modeling.
+
+```{r predictor-missingness, echo=FALSE, include=FALSE}
+missing_summary <- data.frame(
+  Variable = names(train_df),
+  Missing = colSums(is.na(train_df)),
+  Percent_Missing = colMeans(is.na(train_df)) * 100
+) %>%
+  filter(Variable != "SEQN", Missing > 0) %>%
+  arrange(desc(Percent_Missing))
+
+knitr::kable(
+  missing_summary, digits = 2,
+  caption = "Missing Observations by Variable"
+)
+```
+
+### Summary of Exploratory Findings
+
+Older age, larger waist circumference, lower income, lower physical activity levels, and diagnoses of diabetes or arthritis were associated with poorer self-rated health. Weak correlations among continuous predictors supported retaining all three in the initial model. Missing predictor values, particularly waist circumference, warrant further consideration. These findings informed model development but represent unadjusted associations rather than causal relationships.
+
+# The Statistical Model
+
+## Model Selection and Justification
+
+Because self-rated general health consists of five naturally ordered categories, we selected a cumulative logit model as our initial modeling approach. Unlike a multinomial logistic regression model, a cumulative logit model accounts for the ordering of the response categories. Additionally, collapsing the response into two categories would result in a loss of information about differences in self-rated health.
+
+We will initially fit a proportional odds model and assess whether the proportional odds assumption is appropriate for our data.
+
+## Preparing the Modeling Dataset
+
+To ensure that comparisons between candidate models are based on the same observations, we initially restricted the training dataset to participants with complete responses across all candidate predictors. SEQN was excluded because it serves only as a participant identification number.
+
+```{r modeling-data, include=FALSE}
+model_df <- train_df %>%
+  select(-SEQN) %>%
+  filter(complete.cases(.))
+
+dim(model_df)
+
+# Percentage of training observations retained
+nrow(model_df) / nrow(train_df) * 100
+```
+
+Of the 3,979 participants in the training dataset, 3,331 (83.71%) had complete responses across all candidate predictors. The remaining 648 participants were excluded from initial model development due to missing predictor values. The modeling dataset contained 24 predictors and the ordinal response variable.
+
+## Initial Proportional Odds Model
+
+We initially included all remaining candidate predictors to evaluate their associations with self-rated general health while accounting for the other predictors.
+
+```{r initial-model, warning=TRUE, include=FALSE}
+library(VGAM)
+
+# Fit the proportional odds model
+po <- vglm(
+  HUQ010 ~ .,
+  data = model_df,
+  family = cumulative(parallel = TRUE)
+)
+
+summary(po)
+```
+
+## Testing the Proportional Odds Assumption
+
+The proportional odds model assumes that each predictor has the same slope across all four cumulative logits. To evaluate this assumption, we compared the proportional odds model with a non-proportional odds model using a likelihood ratio test.
+
+- $H_0$: The proportional odds assumption holds.
+- $H_a$: At least one predictor has different slopes across the cumulative logits.
+
+```{r proportional-odds-test, warning=FALSE, echo=FALSE, include=FALSE}
+# Fit the non-proportional odds model
+npo <- vglm(
+  HUQ010 ~ .,
+  data = model_df,
+  family = cumulative(parallel = FALSE)
+)
+
+# Compare the two models
+lrtest(npo, po)
+```
+
+The unrestricted non-proportional odds model encountered estimation difficulties, including intersecting cumulative logits and convergence warnings. Consequently, the likelihood ratio test did not produce a valid test statistic or p-value. We proceeded with preliminary model selection to reduce model complexity before reassessing the proportional odds assumption.
+
+## Preliminary Model Selection
+
+```{r preliminary-model-selection, include=FALSE}
+# Conduct Type III likelihood ratio tests to assess each predictor while accounting for all other predictors in the initial model
+anova(po, type = "III")
+```
+
+Based on the likelihood ratio tests from the initial proportional odds model, six medical condition predictors were identified as candidates for removal because they were not statistically significant at the 5% significance level. Age and gender were retained because of their relevance as demographic predictors of health. This reduction was considered preliminary because the proportional odds assumption had not yet been fully assessed.
+
+We fitted a reduced proportional odds model and compared it with the initial model to determine whether removing these six predictors significantly reduced model fit.
+
+- $H_0$: The reduced model is sufficient.
+- $H_a$: The initial model provides a better fit.
+
+```{r reduced-model, warning=TRUE}
+reduced_po <- vglm(
+  HUQ010 ~ . - MCQ220 - MCQ160C - MCQ010 -
+    MCQ160L - MCQ160G - MCQ160E,
+  data = model_df,
+  family = cumulative(parallel = TRUE)
+)
+
+# Compare the initial and reduced models
+lrtest(po, reduced_po)
+```
+
+The likelihood ratio test yielded a test statistic of 10.598 with six degrees of freedom and a p-value of 0.1016. At the 5% significance level, there is insufficient evidence to conclude that removing the six medical condition predictors significantly reduces model fit. Therefore, we retained the reduced proportional odds model for further evaluation.
+
+## Reassessment of the Proportional Odds Assumption
+
+After reducing the number of predictors, we reassessed the proportional odds assumption to determine whether the simpler model would resolve the estimation difficulties encountered previously.
+
+```{r reduced-proportional-odds-test, warning=FALSE, echo=FALSE, include=FALSE}
+# Fit the reduced non-proportional odds model
+reduced_npo <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE)
+)
+
+# Compare the reduced models
+lrtest(reduced_npo, reduced_po)
+```
+
+Despite reducing the number of predictors from 24 to 18, the non-proportional odds model continued to experience convergence difficulties and intersecting cumulative logits. Therefore, a valid likelihood ratio test could not be obtained. We investigated partial proportional odds models as an alternative approach to assessing the proportional odds assumption.
+
+## Partial Proportional Odds Model
+
+Because the unrestricted non-proportional odds models encountered convergence difficulties, we assessed the proportional odds assumption for each of the 18 remaining predictors individually. Each partial proportional odds model allowed separate slopes for one predictor while maintaining common slopes for the others.
+
+The initial model allowing separate slopes for moderate physical activity encountered convergence difficulties. These difficulties were resolved by using the linear predictors from the reduced proportional odds model as starting values.
+
+- $H_0$: The proportional odds assumption holds for the predictor being assessed.
+- $H_a$: The predictor has different slopes across the cumulative logits.
+
+```{r partial-po-diabetes, warning=TRUE, include=FALSE}
+partial_po <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ DIQ010)
+)
+
+lrtest(partial_po, reduced_po)
+```
+
+```{r partial-po-continuous, warning=TRUE, include=FALSE}
+# Allow separate slopes for age
+partial_age <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ RIDAGEYR)
+)
+
+lrtest(partial_age, reduced_po)
+
+# Allow separate slopes for waist circumference
+partial_waist <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ BMXWAIST)
+)
+
+lrtest(partial_waist, reduced_po)
+
+# Allow separate slopes for income
+partial_income <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ INDFMPIR)
+)
+
+lrtest(partial_income, reduced_po)
+```
+
+```{r partial-po-activity, warning=TRUE, include=FALSE}
+# Moderate physical activity
+partial_moderate <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ PAD320)
+)
+
+lrtest(partial_moderate, reduced_po)
+
+# Muscle-strengthening activity
+partial_strength <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ PAD440)
+)
+
+lrtest(partial_strength, reduced_po)
+
+# Usual daily activity
+partial_daily <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ PAQ180)
+)
+
+lrtest(partial_daily, reduced_po)
+```
+
+```{r retry-moderate-activity, warning=TRUE, include=FALSE}
+# Refit the model using starting values from the reduced model
+partial_moderate <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(parallel = FALSE ~ PAD320),
+  etastart = predict(reduced_po)
+)
+
+# Test the proportional odds assumption for moderate physical activity
+lrtest(partial_moderate, reduced_po)
+```
+
+```{r remaining-po-tests, include=FALSE}
+# Function to assess the proportional odds assumption
+test_po <- function(variable) {
+  tryCatch({
+    
+    # Allow separate slopes for the selected predictor
+    partial_model <- vglm(
+      formula(reduced_po),
+      data = model_df,
+      family = cumulative(
+        parallel = as.formula(paste("FALSE ~", variable))
+      ),
+      etastart = predict(reduced_po)
+    )
+    
+    # Calculate the likelihood ratio test statistic
+    chi_sq <- 2 * (
+      as.numeric(logLik(partial_model)) -
+      as.numeric(logLik(reduced_po))
+    )
+    
+    # Calculate the difference in model parameters
+    df <- length(coef(partial_model)) -
+      length(coef(reduced_po))
+    
+    data.frame(
+      Predictor = variable,
+      Chi_Square = chi_sq,
+      DF = df,
+      P_Value = pchisq(chi_sq, df, lower.tail = FALSE),
+      Status = ifelse(is.finite(chi_sq) & chi_sq >= 0,
+                      "Successful", "Review")
+    )
+    
+  }, warning = function(w) {
+    data.frame(
+      Predictor = variable,
+      Chi_Square = NA_real_,
+      DF = NA_integer_,
+      P_Value = NA_real_,
+      Status = conditionMessage(w)
+    )
+  }, error = function(e) {
+    data.frame(
+      Predictor = variable,
+      Chi_Square = NA_real_,
+      DF = NA_integer_,
+      P_Value = NA_real_,
+      Status = conditionMessage(e)
+    )
+  })
+}
+
+# Identify the remaining predictors
+remaining_predictors <- c(
+  "RIAGENDR", "RIDRETH1", "DMDEDUC2", "DMDMARTL",
+  "MCQ092", "MCQ160A", "MCQ160B", "MCQ160D",
+  "MCQ160F", "MCQ160K", "MCQ160M"
+)
+
+# Perform the individual likelihood ratio tests
+remaining_results <- bind_rows(
+  lapply(remaining_predictors, test_po)
+)
+
+knitr::kable(
+  remaining_results,
+  digits = 4,
+  caption = "Proportional Odds Assessment for Remaining Predictors"
+)
+```
+
+Before adjusting for multiple comparisons, five predictors showed statistically significant evidence against the proportional odds assumption: race and Hispanic origin, education level, family income-to-poverty ratio, moderate physical activity, and usual daily physical activity.
+
+### Adjustment for Multiple Comparisons
+
+Because the proportional odds assumption was assessed individually for 18 predictors, we applied the Holm adjustment to control the family-wise Type I error rate.
+
+```{r adjust-po-tests, echo=FALSE}
+# Collect previously fitted partial proportional odds models
+previous_models <- list(
+  DIQ010 = partial_po,
+  RIDAGEYR = partial_age,
+  BMXWAIST = partial_waist,
+  INDFMPIR = partial_income,
+  PAD320 = partial_moderate,
+  PAD440 = partial_strength,
+  PAQ180 = partial_daily
+)
+
+# Calculate likelihood ratio test statistics
+previous_results <- data.frame(
+  Predictor = names(previous_models),
+  Chi_Square = sapply(previous_models, function(m) {
+    2 * (as.numeric(logLik(m)) - as.numeric(logLik(reduced_po)))
+  }),
+  DF = sapply(previous_models, function(m) {
+    length(coef(m)) - length(coef(reduced_po))
+  })
+) %>%
+  mutate(
+    P_Value = pchisq(Chi_Square, DF, lower.tail = FALSE)
+  )
+
+# Combine all 18 test results and adjust p-values
+all_po_results <- bind_rows(
+  previous_results,
+  remaining_results
+) %>%
+  select(Predictor, Chi_Square, DF, P_Value) %>%
+  mutate(
+    Adjusted_P = p.adjust(P_Value, method = "holm"),
+    Decision = ifelse(
+      Adjusted_P < 0.05,
+      "Reject",
+      "Fail to reject"
+    )
+  ) %>%
+  arrange(Adjusted_P)
+
+knitr::kable(
+  all_po_results,
+  digits = 5,
+  row.names = FALSE,
+  caption = "Proportional Odds Tests with Holm Adjustment"
+)
+```
+
+Following the Holm adjustment, four predictors demonstrated statistically significant evidence against the proportional odds assumption: race and Hispanic origin, family income-to-poverty ratio, moderate physical activity, and education level. Although usual daily physical activity was significant before adjustment, it was no longer significant after accounting for multiple comparisons. Therefore, we fitted a partial proportional odds model allowing separate slopes for the four significant predictors while maintaining common slopes for the remaining 14 predictors.
+
+## Combined Partial Proportional Odds Model
+
+Based on the individual likelihood ratio tests and Holm-adjusted p-values, we fitted a partial proportional odds model to allow the effects of four predictors to vary across the cumulative logits.
+
+- $H_0$: The proportional odds assumption holds for all four selected predictors.
+- $H_a$: At least one of the four selected predictors has different slopes across the cumulative logits.
+
+```{r combined-partial-po, warning=TRUE, echo=FALSE}
+# Allow separate slopes for the four identified predictors
+combined_ppo <- vglm(
+  formula(reduced_po),
+  data = model_df,
+  family = cumulative(
+    parallel = FALSE ~ RIDRETH1 + INDFMPIR + PAD320 + DMDEDUC2
+  ),
+  etastart = predict(reduced_po)
+)
+
+# Compare the partial and reduced proportional odds models
+lrtest(combined_ppo, reduced_po)
+```
+
+The likelihood ratio test yielded a test statistic of $\chi^2 = 84.376$ with 33 degrees of freedom and a p-value less than 0.001. At the 5% significance level, we reject the null hypothesis and conclude that the partial proportional odds model provides a significantly better fit than the reduced proportional odds model. This supports allowing separate slopes for race and Hispanic origin, education level, family income-to-poverty ratio, and moderate physical activity while maintaining common slopes for the remaining predictors.
+
+## Model Evaluation
+
+We compared the AIC values of the three successfully fitted models to evaluate model fit while accounting for model complexity.
+
+```{r model-comparison, echo=FALSE}
+# Compare AIC values across the three models
+aic_results <- data.frame(
+  Model = c("Initial PO", "Reduced PO", "Combined PPO"),
+  AIC = c(
+    AIC(po),
+    AIC(reduced_po),
+    AIC(combined_ppo)
+  )
+)
+
+knitr::kable(
+  aic_results,
+  digits = 2,
+  caption = "Comparison of Candidate Models"
+)
+```
+
+```{r check-probabilities, include=FALSE}
+# Obtain fitted category probabilities
+fitted_probs <- fitted(combined_ppo)
+
+# Check the range of predicted probabilities
+range(fitted_probs)
+
+# Verify that probabilities sum to one for each participant
+range(rowSums(fitted_probs))
+```
+
+The combined partial proportional odds model had the lowest AIC (8599.44), compared with the initial (8619.22) and reduced (8617.81) proportional odds models. Fitted category probabilities ranged from 0.00036 to 0.91831 and summed to one for each participant, confirming that the fitted probabilities were valid within the training dataset.
+
+## Selected Model
+
+Based on the model comparisons, we selected the partial proportional odds model containing 18 predictors for interpretation and validation. Because model selection and assumption testing used the same training dataset, statistical inference should be interpreted with caution.
+
+```{r selected-model, include=FALSE}
+summary(combined_ppo)
+```
+
+### Interpretation of Common Slopes
+
+Because the response categories were ordered from excellent to poor health, odds ratios greater than one indicate higher cumulative odds of reporting better health, whereas odds ratios less than one indicate lower cumulative odds. For predictors with common slopes, these odds ratios remain constant across all four cumulative logits.
+
+```{r common-slopes, echo=FALSE}
+# Extract estimated coefficients and standard errors
+estimates <- coef(combined_ppo)
+se <- sqrt(diag(vcov(combined_ppo)))
+
+coefficient_table <- data.frame(
+  Predictor = names(estimates),
+  Estimate = estimates,
+  Odds_Ratio = exp(estimates),
+  P_Value = 2 * pnorm(-abs(estimates / se))
+)
+
+# Retain predictors with common slopes
+common_slopes <- coefficient_table %>%
+  filter(!grepl(":[1-4]$", Predictor))
+
+knitr::kable(
+  common_slopes,
+  digits = 4,
+  row.names = FALSE,
+  caption = "Common Slope Estimates"
+)
+```
+
+Holding all other predictors constant, participants with diabetes had approximately 59.3% lower cumulative odds of reporting better health than participants without diabetes. Similarly, participants with arthritis and participants with a history of stroke had approximately 37.8% and 68.2% lower cumulative odds of reporting better health, respectively. Participants who engaged in muscle-strengthening activity had approximately 33.6% higher cumulative odds of reporting better health than those who did not. Each additional centimeter of waist circumference was associated with approximately 1.5% lower cumulative odds of reporting better health (p < 0.001). Age and gender were not statistically significant after accounting for the remaining predictors.
+
+### Interpretation of Category-Specific Slopes
+
+Race and Hispanic origin, education level, family income-to-poverty ratio, and moderate physical activity were allowed to have different slopes across the four cumulative logits.
+
+```{r category-specific-slopes, echo=FALSE}
+# Extract the coefficient matrix
+coef_matrix <- coef(combined_ppo, matrix = TRUE)
+
+# Select predictors with category-specific slopes
+specific_slopes <- coef_matrix[
+  grepl("^(RIDRETH1|DMDEDUC2|INDFMPIR|PAD320)",
+        rownames(coef_matrix)), 
+  ,
+  drop = FALSE
+]
+
+# Convert coefficients into odds ratios
+specific_or <- exp(specific_slopes)
+
+colnames(specific_or) <- c(
+  "Excellent",
+  "Very good or better",
+  "Good or better",
+  "Fair or better"
+)
+
+# Remove NHANES variable prefixes
+rownames(specific_or) <- sub(
+  "^(RIDRETH1|DMDEDUC2|INDFMPIR|PAD320)",
+  "",
+  rownames(specific_or)
+)
+
+# Label the income-to-poverty ratio
+rownames(specific_or)[rownames(specific_or) == ""] <-
+  "Income-to-poverty ratio"
+
+knitr::kable(
+  specific_or,
+  digits = 3,
+  caption = "Category-Specific Odds Ratios"
+)
+```
+
+The effects of race and Hispanic origin, education level, family income-to-poverty ratio, and moderate physical activity varied across the cumulative logits. Holding all other predictors constant, Mexican American participants had approximately 58.2% lower odds of reporting good health or better than non-Hispanic White participants. Participants with less than a ninth-grade education had approximately 77.9% lower odds of reporting good health or better than college graduates. For every one-unit increase in the family income-to-poverty ratio, the estimated odds of reporting excellent health increased by 9.4%, while the odds of reporting fair health or better increased by 31.6%. Participants who engaged in moderate physical activity had approximately 48.5% higher odds of reporting good health or better and 78.5% higher odds of reporting fair health or better than participants who did not engage in moderate physical activity. However, the association between moderate physical activity and reporting excellent health was not statistically significant (p = 0.8433). Overall, the differences in odds ratios across the cumulative logits support the use of the partial proportional odds model.
